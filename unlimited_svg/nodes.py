@@ -337,7 +337,7 @@ class UnlimitedSVGGenerate(io.ComfyNode):
                 io.String.Output(display_name="raw_text"),
                 io.String.Output(display_name="continuation"),
             ],
-            hidden=[io.Hidden.unique_id],
+            hidden=[io.Hidden.unique_id, io.Hidden.extra_pnginfo],
         )
 
     @classmethod
@@ -382,6 +382,11 @@ class UnlimitedSVGGenerate(io.ComfyNode):
         encoded_batch = _encode_batch(model, image, mask, int(resolution)) if vision_embeds is None else vision_embeds
         if isinstance(encoded_batch, dict):
             encoded_batch = [encoded_batch]
+        hidden = getattr(cls, "hidden", None)
+        extra = getattr(hidden, "extra_pnginfo", None)
+        workflow = extra.get("workflow") if isinstance(extra, dict) else None
+        workflow_id = workflow.get("id") if isinstance(workflow, dict) else None
+        workflow_id = workflow_id if isinstance(workflow_id, str) else None
         buffers, records = [], []
         for index, encoded in enumerate(encoded_batch):
             if encoded.get("model") is not model:
@@ -395,8 +400,7 @@ class UnlimitedSVGGenerate(io.ComfyNode):
             raw_text = resume.get("text", "") if resume else ""
             rng = resume.get("rng", "") if resume else ""
             pad_box = encoded["pad_box"] if auto_crop_viewbox else None
-            hidden = getattr(cls, "hidden", None)
-            live = LiveSVGStream(model.tokenizer, getattr(hidden, "unique_id", None), pad_box=pad_box)
+            live = LiveSVGStream(model.tokenizer, getattr(hidden, "unique_id", None), pad_box=pad_box, workflow_id=workflow_id)
             live.start(prefix=raw_text, index=index)
             remaining = max_new_tokens
             segments = []

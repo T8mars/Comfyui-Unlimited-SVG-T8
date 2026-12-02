@@ -11,11 +11,12 @@ import zipfile
 from aiohttp import web
 import numpy as np
 from PIL import Image, ImageOps
-from xml.etree import ElementTree as ET
 import torch
 
-from .svg_utils import prepare_image_for_deepencoder, raster_size, rasterize_svg, sanitize_svg
+from .svg_utils import prepare_image_for_deepencoder, rasterize_svg
 from .animation import encode_gif, encode_webm
+
+_WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])\Z", re.I)
 
 
 def _image_png(data, resolution):
@@ -78,9 +79,7 @@ def _raster_frames(frames, width, format, cancelled):
         if cancelled.is_set():
             return
         if text != previous:
-            safe = sanitize_svg(text)
-            w, h = raster_size(ET.fromstring(safe), width)
-            raster, _ = rasterize_svg(safe, width=w, height=h)
+            raster, _ = rasterize_svg(text, long_edge=width)
             frame = Image.fromarray((raster[0].clamp(0, 1).numpy() * 255).round().astype(np.uint8))
             if size is None:
                 size = frame.size
@@ -111,8 +110,10 @@ def _render_export(cases, width, fps, format, archive_mode, names, cancelled):
     with zipfile.ZipFile(result, "w", zipfile.ZIP_STORED) as archive:
         used = set()
         for index, case in enumerate(cases, 1):
-            stem = re.sub(r'[^\w\-. ]', "_", names[index - 1]).strip(". ")[:100] if index <= len(names) else ""
+            stem = re.sub(r'[^\w\-. ]', "_", names[index - 1]).strip(". ")[:100].rstrip(". ") if index <= len(names) else ""
             base = stem or f"drawing-{index}"
+            if _WINDOWS_DEVICE.fullmatch(base.split(".", 1)[0].rstrip()):
+                base = "_" + base
             try:
                 content = _render_animation(case, width, fps, format, cancelled)
             except (OSError, RuntimeError, SyntaxError, ValueError) as exc:
@@ -171,9 +172,7 @@ async def export(request):
 
 
 def _transparent_png(text, width):
-    safe = sanitize_svg(text)
-    canvas_width, canvas_height = raster_size(ET.fromstring(safe), width)
-    pixels, mask = rasterize_svg(safe, width=canvas_width, height=canvas_height, background="transparent")
+    pixels, mask = rasterize_svg(text, long_edge=width, background="transparent")
     rgba = torch.cat((pixels[0], (1 - mask[0]).unsqueeze(-1)), dim=-1)
     output = BytesIO()
     Image.fromarray((rgba.clamp(0, 1).numpy() * 255).round().astype(np.uint8)).save(output, "PNG")

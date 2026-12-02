@@ -1,8 +1,8 @@
 """Regression coverage for local SVG exports and region masking."""
 
+from contextlib import contextmanager
 from io import BytesIO
 import json
-import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -13,17 +13,19 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 import zipfile
 
+import numpy as np
 from PIL import Image, ImageSequence
 from safetensors.torch import save_file
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from unlimited_svg.animation import animate_from_frames, write_animation
-from unlimited_svg.extra_nodes import UnlimitedSVGSaveAnimation, UnlimitedSVGSavePlain
+from unlimited_svg.extra_nodes import UnlimitedSVGPreview, UnlimitedSVGSaveAnimation, UnlimitedSVGSavePlain, write_output
 from unlimited_svg.loader import checkpoint_cache_fingerprint, list_unlimited_svg_models
 from unlimited_svg.nodes import UnlimitedSVGGenerate, UnlimitedSVGRasterize, UnlimitedSVGRegionTrace
 from unlimited_svg.routes import _image_png, _render_export, _transparent_png
-from unlimited_svg.svg_utils import clip_svg_to_mask, composite_region_svgs, extract_and_repair_svg, rasterize_svg, sanitize_svg, tensor_to_pil_rgb_flat
+from unlimited_svg.svg_utils import (clip_svg_to_mask, composite_region_svgs, extract_and_repair_svg, rasterize_svg,
+                                     sanitize_svg, tensor_to_pil_rgb_flat, unpad_and_clean_svg)
 
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="12" y="16" width="24" height="24" fill="red"/></svg>'
 
@@ -51,6 +53,25 @@ class SVGFeatureTests(unittest.TestCase):
         rendered, _ = rasterize_svg(master, 20, 10)
         for column in (5, 15):
             torch.testing.assert_close(rendered[0, 5, column], torch.tensor([1.0, 0, 0]))
+
+    def test_composite_and_cleanup_preserve_inherited_color_and_alpha(self):
+        path = '<path d="M 0 0 H 10 V 10 H 0 Z" fill="#f00"/>'
+        svg = ('<svg viewBox="0 0 10 10" fill="#f00" fill-opacity=".5">'
+               '<rect width="10" height="10"/>' + path + '</svg>')
+        expected, expected_alpha = rasterize_svg(svg, 10, 10, "transparent")
+        master = composite_region_svgs(10, 10, [(0, 0, 10, 10, svg, "region")])
+        rendered, mask = rasterize_svg(master, 10, 10, "transparent")
+        torch.testing.assert_close(rendered, expected)
+        torch.testing.assert_close(mask, expected_alpha)
+        layered = svg.replace(path, path * 2)
+        _, original_mask = rasterize_svg(layered, 10, 10)
+        _, cleaned_mask = rasterize_svg(unpad_and_clean_svg(layered), 10, 10)
+        torch.testing.assert_close(cleaned_mask, original_mask)
+
+    def test_cleanup_rounds_adjacent_path_numbers_without_merging_arc_flags(self):
+        text = '<svg><path d="M0-0.001L10.123.04 A5 5 0 0110.123 20.123 Z"/></svg>'
+        root = ET.fromstring(unpad_and_clean_svg(text))
+        self.assertEqual(root[0].get("d"), "M 0 0 L 10.12 .04 A 5 5 0 0 1 10.12 20.12 Z")
 
     def test_preprocessing_multiplies_rgba_alpha_with_additional_mask(self):
         image = torch.tensor([[[1.0, 0.0, 0.0, 0.5], [1.0, 0.0, 0.0, 0.0]]])
@@ -125,15 +146,51 @@ class SVGFeatureTests(unittest.TestCase):
         physical = SVG.replace('viewBox="0 0 64 64"', 'width="1mm" height="2cm"')
         with Image.open(BytesIO(_transparent_png(physical, 160))) as image:
             self.assertEqual(image.size, (8, 160))
+        one_dimension = '<svg width="100"><rect width="100" height="150"/></svg>'
+        with Image.open(BytesIO(_transparent_png(one_dimension, 150))) as image:
+            self.assertEqual(image.size, (100, 150))
         tiny = SVG.replace('0 0 64 64', '0 0 1e-309 2e-309')
         with self.assertRaisesRegex(ValueError, "dimensions"):
             _transparent_png(tiny, 160)
+
+    def test_preview_fits_the_long_edge_for_extreme_portrait_svg(self):
+        markup = b'<svg viewBox="0 0 1 1000"><rect width="1" height="1000"/></svg>'
+        svg = SimpleNamespace(data=[BytesIO(markup)])
+        with patch("unlimited_svg.extra_nodes.ui.PreviewImage"):
+            result = UnlimitedSVGPreview.execute(svg, 0)
+        self.assertEqual(tuple(result.result[1].shape), (1, 768, 1, 3))
 
     def test_invalid_animated_svg_writes_no_media(self):
         with patch("unlimited_svg.extra_nodes.write_output") as write:
             with self.assertRaises(ET.ParseError):
                 UnlimitedSVGSaveAnimation.execute(torch.zeros((2, 4, 4, 3)), "gif", 12, "fixture", "<svg")
             write.assert_not_called()
+
+    def test_failed_export_removes_only_its_partial_output(self):
+        with TemporaryDirectory() as directory:
+            existing = Path(directory) / "drawing_00001_.svg"
+            existing.write_bytes(b"existing")
+            original_open = Path.open
+
+            @contextmanager
+            def failing_stream(path, mode):
+                with original_open(path, mode) as stream:
+                    def write(data):
+                        stream.write(data[:2])
+                        raise OSError("disk full")
+
+                    yield SimpleNamespace(write=write)
+
+            def open_file(path, mode):
+                return original_open(path, mode) if path == existing else failing_stream(path, mode)
+
+            with (patch("unlimited_svg.extra_nodes.folder_paths.get_output_directory", return_value=directory),
+                  patch("unlimited_svg.extra_nodes.folder_paths.get_save_image_path", return_value=(directory, "drawing", 1, "", "drawing")),
+                  patch.object(Path, "open", open_file)):
+                with self.assertRaisesRegex(OSError, "disk full"):
+                    write_output("drawing", ".svg", b"test export")
+            self.assertEqual(list(Path(directory).iterdir()), [existing])
+            self.assertEqual(existing.read_bytes(), b"existing")
 
     def test_save_node_carries_result_even_when_generation_is_cached(self):
         svg = SimpleNamespace(data=[BytesIO(SVG.encode())])
@@ -161,6 +218,17 @@ class SVGFeatureTests(unittest.TestCase):
             self.assertEqual(gif.n_frames, 6)
             self.assertEqual(sum(frame.info["duration"] for frame in ImageSequence.Iterator(gif)), 100)
 
+    def test_saving_one_frame_supports_gif_and_webm(self):
+        import av
+
+        still = torch.zeros((1, 8, 8, 3))
+        with Image.open(BytesIO(write_animation(still, 12, "gif"))) as gif:
+            self.assertEqual(gif.n_frames, 1)
+        with av.open(BytesIO(write_animation(still, 12, "webm"))) as webm:
+            self.assertEqual(len(list(webm.decode(video=0))), 1)
+        with self.assertRaisesRegex(ValueError, "between 2 and"):
+            animate_from_frames(SVG, still, 12)
+
     def test_region_trace_combines_region_mask_with_source_alpha(self):
         rgba = torch.ones((1, 2, 3, 4))
         rgba[0, 0, :, 3] = torch.tensor([0.0, 0.25, 0.5])
@@ -185,22 +253,31 @@ class SVGFeatureTests(unittest.TestCase):
             with (patch("unlimited_svg.loader.register_model_folders"),
                   patch("unlimited_svg.loader.folder_paths.get_folder_paths", return_value=[str(root)]),
                   patch("unlimited_svg.loader.folder_paths.get_filename_list", return_value=[]),
-                  patch.dict(os.environ, {"UNLIMITED_SVG_MODEL_DIR": str(root), "HF_HUB_CACHE": str(root / "hf")})):
+                  patch("unlimited_svg.loader._configured_model_files", return_value=[])):
                 self.assertNotIn(index.name, list_unlimited_svg_models())
                 save_file(header, shard)
                 self.assertIn(index.name, list_unlimited_svg_models())
                 preferred = root / "local-quant.safetensors"
                 save_file(header, preferred)
                 save_file(header, root / "model-00001-of-000001.safetensors")
-                with patch.dict(os.environ, {"UNLIMITED_SVG_MODEL_DIR": str(preferred)}):
+                with patch("unlimited_svg.loader._configured_model_files", return_value=[preferred]):
                     self.assertEqual(list_unlimited_svg_models()[0], preferred.name)
                 with TemporaryDirectory() as cache:
                     hub = Path(cache)
-                    snapshot = hub / "models--baidu--Unlimited-SVG" / "snapshots" / "rev1"
-                    snapshot.mkdir(parents=True)
-                    save_file(header, snapshot / "model.safetensors")
-                    with patch.dict(os.environ, {"HF_HUB_CACHE": str(hub)}):
-                        self.assertIn("hf/rev1/model.safetensors", list_unlimited_svg_models())
+                    custom_name = "model-000-custom.safetensors"
+                    save_file(header, hub / custom_name)
+                    for name in ("models--baidu--Unlimited-SVG", "models--t8star--Unlimited-SVG-Comfy"):
+                        snapshot = hub / name / "snapshots" / "rev1"
+                        snapshot.mkdir(parents=True)
+                        save_file(header, snapshot / "model.safetensors")
+                    # Paths elsewhere remain invisible until ComfyUI registers the shared root.
+                    self.assertNotIn("hf/rev1/model.safetensors", list_unlimited_svg_models())
+                    with patch("unlimited_svg.loader.folder_paths.get_folder_paths", return_value=[str(hub)]):
+                        labels = list_unlimited_svg_models()
+                        self.assertIn("hf/rev1/model.safetensors", labels)
+                        self.assertIn("hf/t8star/rev1/model.safetensors", labels)
+                        self.assertIn(custom_name, labels)
+                        self.assertFalse(any(label.startswith("models--") for label in labels))
 
     def test_workbench_png_and_single_clip_archive_preserve_geometry(self):
         import av
@@ -216,6 +293,10 @@ class SVGFeatureTests(unittest.TestCase):
             self.assertEqual(archive.namelist(), ["single.gif"])
             with Image.open(BytesIO(archive.read("single.gif"))) as image:
                 self.assertEqual(image.size, (64, 40))
+        safe_names = _render_export([[wide], [wide], [wide]], 64, 12, "gif", True,
+                                    ["CON.photo", "nul", "NUL"], Event())
+        with zipfile.ZipFile(BytesIO(safe_names)) as archive:
+            self.assertEqual(archive.namelist(), ["_CON.photo.gif", "_nul.gif", "_NUL-2.gif"])
         webm = _render_export([[wide, SVG]], 64, 12, "webm", False, [], Event())
         with av.open(BytesIO(webm)) as media:
             self.assertEqual([(frame.width, frame.height) for frame in media.decode(video=0)], [(64, 40)] * 2)
@@ -230,6 +311,43 @@ class SVGFeatureTests(unittest.TestCase):
         self.assertNotIn("onload", markup)
         self.assertNotIn("script", markup)
         self.assertIn("#ok", markup)
+        prefixed = '<svg:svg xmlns:svg="http://www.w3.org/2000/svg"><svg:rect/></svg:svg>'
+        clean, repaired = extract_and_repair_svg(prefixed)
+        self.assertFalse(repaired)
+        self.assertEqual(ET.fromstring(clean)[0].tag, "{http://www.w3.org/2000/svg}rect")
+        fenced, repaired = extract_and_repair_svg(f"```svg\n{prefixed}\n```", False)
+        self.assertFalse(repaired)
+        self.assertEqual(fenced, clean)
+        partial, repaired = extract_and_repair_svg(prefixed.removesuffix("</svg:svg>"))
+        self.assertTrue(repaired)
+        self.assertEqual(partial, clean)
+
+    def test_filter_keeps_definitions_and_only_the_matching_use_instances(self):
+        svg = ('<svg viewBox="0 0 64 32"><defs><symbol id="shape"><rect width="8" height="8" fill="red"/></symbol>'
+               '<g id="label"><text x="18" y="22">Hi</text></g><clipPath id="clip"><rect width="50" height="32"/>'
+               '</clipPath></defs><use href="#shape"/><use href="#label" clip-path="url(#clip)"/></svg>')
+        paths = unpad_and_clean_svg(svg, strip_gray_bg=False, element_filter="paths_only")
+        text = unpad_and_clean_svg(svg, strip_gray_bg=False, element_filter="text_only")
+        self.assertIn('href="#shape"', paths)
+        self.assertNotIn('href="#label"', paths)
+        self.assertIn('href="#label"', text)
+        self.assertNotIn('href="#shape"', text)
+        self.assertIn('<clipPath id="clip"><rect', text)
+        for markup in (paths, text):
+            _, mask = rasterize_svg(markup, 64, 32)
+            self.assertGreater(torch.count_nonzero(mask < 1).item(), 0)
+
+    def test_only_an_unclipped_canvas_covering_gray_background_is_removed(self):
+        background = '<rect width="100" height="100" fill="#808080"/>'
+        content = '<circle cx="40" cy="50" r="3"/>'
+        svg = f'<svg viewBox="0 0 100 100">{background}{content}</svg>'
+        self.assertNotIn('fill="#808080"', unpad_and_clean_svg(svg))
+        shifted = svg.replace('<rect ', '<rect x="95" ')
+        clipped = svg.replace('<rect ', '<rect clip-path="url(#clip)" ')
+        for drawing in (shifted, clipped):
+            self.assertIn('fill="#808080"', unpad_and_clean_svg(drawing))
+        expanded = svg.replace('<rect width="100"', '<rect x="-1" width="101"')
+        self.assertNotIn('fill="#808080"', unpad_and_clean_svg(expanded))
 
     def test_region_mask_keeps_interior(self):
         mask = torch.zeros((64, 64))
@@ -254,6 +372,36 @@ class SVGFeatureTests(unittest.TestCase):
         webm = write_animation(preview, 12, "webm")
         with av.open(BytesIO(webm)) as media:
             self.assertEqual(len(list(media.decode(video=0))), len(preview))
+
+    def test_motion_aligns_pixel_displacement_and_holds_final_svg_frame(self):
+        frames = torch.zeros((2, 64, 128, 3))
+        step = np.array([[1, 0, 20], [0, 1, 0]])
+        for aspect in ("xMidYMid meet", "none"):
+            svg = SVG.replace("viewBox=", f'preserveAspectRatio="{aspect}" viewBox=')
+            with patch("unlimited_svg.animation._tracking_matrix", return_value=(step, None)):
+                animated, preview = animate_from_frames(svg, frames, 2)
+            root = ET.fromstring(animated)
+            move = next(element for element in root.iter() if element.get("type") == "translate")
+            self.assertEqual(move.get("values"), "0 0;20 0;20 0")
+            self.assertEqual(float(move.get("dur")[:-1]), 1.0)
+            torch.testing.assert_close(preview[0, 28, 80], torch.ones(3))
+            torch.testing.assert_close(preview[1, 28, 80], torch.tensor([1., 0., 0.]))
+            with patch("unlimited_svg.extra_nodes.write_output", return_value="file") as write:
+                UnlimitedSVGSaveAnimation.execute(preview, "gif", 2, "fixture", animated)
+            saved = ET.fromstring(write.call_args.args[2])
+            saved_move = next(element for element in saved.iter() if element.get("type") == "translate")
+            self.assertEqual(saved_move.get("values"), move.get("values"))
+
+    def test_motion_rotation_crosses_180_degrees_without_a_reverse_spin(self):
+        def affine(degrees):
+            c, s = np.cos(np.deg2rad(degrees)), np.sin(np.deg2rad(degrees))
+            return np.array([[c, -s, 0], [s, c, 0]])
+
+        frames = torch.zeros((3, 64, 64, 3))
+        with patch("unlimited_svg.animation._tracking_matrix", side_effect=[(affine(170), None), (affine(20), None)]):
+            animated, _ = animate_from_frames(SVG, frames, 2)
+        rotation = next(element for element in ET.fromstring(animated).iter() if element.get("type") == "rotate")
+        self.assertEqual(rotation.get("values"), "0;170;190;190")
 
 
 if __name__ == "__main__":

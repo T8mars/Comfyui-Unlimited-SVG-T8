@@ -16,6 +16,30 @@ from download import download
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_malformed_configuration_reports_file_and_preserves_content(self):
+        for name, value in (("settings", []), ("settings", {"port": "8188"}), ("active", {}),
+                            ("active", {"active": "0.1.5", "pending": "bad-release"})):
+            with self.subTest(name=name, value=value), tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "data" / f"{name}.json"
+                atomic_json(path, value)
+                original = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, rf"{name}\.json"):
+                    Installation(temp)
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_selected_checkpoint_is_registered_in_comfy_model_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkpoint = root / "shared model.safetensors"
+            checkpoint.touch()
+            atomic_json(root / "data/settings.json", {"model_path": str(checkpoint)})
+            node = root / "versions/0.1.5/UnlimitedSVGNative/__init__.py"
+            node.parent.mkdir(parents=True)
+            node.touch()
+            paths = Installation(root).yaml("0.1.5").read_text(encoding="utf-8")
+            self.assertIn(f'unlimited_svg_file: "{checkpoint.as_posix()}"', paths)
+            self.assertIn(f'unlimited_svg: "{root.as_posix()}"', paths)
+
     def test_rollback_refuses_missing_runtime_without_changing_active_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

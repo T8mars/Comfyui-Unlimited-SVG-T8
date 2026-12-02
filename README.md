@@ -12,6 +12,8 @@
 
 手动安装时，在 `ComfyUI/custom_nodes/` 下运行 `git clone https://github.com/T8mars/Comfyui-Unlimited-SVG-T8.git`，然后使用 ComfyUI 自带的 Python 安装本仓库的 `requirements.txt`。
 
+使用共享模型时，把目录（也可用 Hugging Face 的 `hub` 缓存目录）加到 `extra_model_paths.yaml` 的 `unlimited_svg`，或用 `unlimited_svg_file` 指向单个权重文件。保存后重启 ComfyUI。向已配置的目录新增权重后，可在工作台直接刷新模型。
+
 ## 主要功能
 
 - **生成与编辑**　预设、实时预览、中断续写、SVG 源码编辑和透明 PNG 导出。

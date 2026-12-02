@@ -1018,9 +1018,10 @@ class TestUnlimitedSVGCUDA(unittest.TestCase):
 
         env = os.environ.copy()
         env["PYTORCH_CUDA_ALLOC_CONF"] = "backend:cudaMallocAsync"
-        extra_pp = os.pathsep.join([str(REPO_ROOT), str(REPO_ROOT / "tests")])
-        env["PYTHONPATH"] = f"{extra_pp}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else extra_pp
+        roots = [str(REPO_ROOT), str(REPO_ROOT / "tests"), str(Path(mm.__file__).resolve().parents[1])]
         script = (
+            "import sys\n"
+            "sys.path[:0] = sys.argv[1:]\n"
             "import tempfile, torch\n"
             "from pathlib import Path\n"
             "from test_unlimited_svg import _Q_MOD, _make_tiny_raw_checkpoint\n"
@@ -1061,7 +1062,7 @@ class TestUnlimitedSVGCUDA(unittest.TestCase):
             "    assert raw_eager == raw_fast, f'Mismatch: {raw_eager!r} != {raw_fast!r}'\n"
         )
         res = subprocess.run(
-            [sys.executable, "-c", script],
+            [sys.executable, "-c", script, *roots],
             cwd=str(REPO_ROOT),
             env=env,
             capture_output=True,

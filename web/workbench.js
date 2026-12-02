@@ -1,4 +1,4 @@
-import { closePartialSvg, cropLetterbox } from "./unlimited_svg_live.js";
+import { closePartialSvg, cropLetterbox, previewEnabled, PREVIEW_SETTING_EVENT } from "./unlimited_svg_live.js";
 import { createWorkbench } from "./workbench_panel.js";
 
 const { app } = window.comfyAPI.app;
@@ -75,11 +75,19 @@ async function request(path, init) {
     return response;
 }
 
-async function openExample(selectedModel) {
+let exampleRequest;
+
+function openExample(selectedModel) {
+    exampleRequest ??= loadExample(selectedModel).finally(() => { exampleRequest = undefined; });
+    return exampleRequest;
+}
+
+async function loadExample(selectedModel) {
+    const signal = AbortSignal.timeout(45_000);
     const [workflow, meta, example] = await Promise.all([
-        request("/unlimited_svg/workflow").then((response) => response.json()),
-        request("/object_info/UnlimitedSVGLoader").then((response) => response.json()),
-        request("/unlimited_svg/example-image").then((response) => response.blob()),
+        request("/unlimited_svg/workflow", {signal}).then((response) => response.json()),
+        request("/object_info/UnlimitedSVGLoader", {signal}).then((response) => response.json()),
+        request("/unlimited_svg/example-image", {signal}).then((response) => response.blob()),
     ]);
     const choices = modelChoices(meta);
     const model = choices.includes(selectedModel) ? selectedModel : preferredModel(meta, choices);
@@ -87,7 +95,7 @@ async function openExample(selectedModel) {
     const picture = new FormData();
     picture.append("image", example, "example.png");
     picture.append("subfolder", "UnlimitedSVG/examples");
-    const uploaded = await (await request("/upload/image", {method: "POST", body: picture})).json();
+    const uploaded = await (await request("/upload/image", {method: "POST", body: picture, signal})).json();
     workflow.nodes.find((node) => node.type === "LoadImage").widgets_values[0] = [uploaded.subfolder, uploaded.name].filter(Boolean).join("/");
     if (app.handleFile) {
         const data = new File([JSON.stringify(workflow)], "Unlimited-SVG Example.json", {type: "application/json"});
@@ -98,9 +106,10 @@ async function openExample(selectedModel) {
 }
 
 function modelChoices(meta) {
-    const combo = meta.UnlimitedSVGLoader.input.required.model_name;
+    const combo = meta?.UnlimitedSVGLoader?.input?.required?.model_name;
+    if (!Array.isArray(combo)) throw new Error("The Unlimited-SVG model loader is unavailable. Check the installation and restart ComfyUI.");
     const choices = Array.isArray(combo[0]) ? combo[0] : combo[1]?.options;
-    return (choices || []).filter((value) => value && !value.startsWith("("));
+    return (choices || []).filter((value) => value && value !== "(place .safetensors in models/unlimited_svg/)");
 }
 
 function preferredModel(meta, choices) {
@@ -112,7 +121,7 @@ function paintOrder(text, count) {
     const root = svgRoot(text);
     if (!root) return () => "";
     const drawing = (root) => [...root.querySelectorAll("path,rect,circle,ellipse,line,polyline,polygon,text,use")]
-        .filter((node) => !node.closest("defs,clipPath,mask,pattern") && !node.parentElement?.closest("text"));
+        .filter((node) => !node.closest("defs,clipPath,mask,pattern,marker,symbol") && !node.parentElement?.closest("text"));
     const total = drawing(root).length;
     return (index) => {
         const clone = root.cloneNode(true);
@@ -122,7 +131,7 @@ function paintOrder(text, count) {
 }
 
 const render = createWorkbench({app, api, elem, request, svgRoot, serialize, setImage, save, paintOrder,
-    closePartialSvg, cropLetterbox, openExample, modelChoices, preferredModel});
+    closePartialSvg, cropLetterbox, openExample, modelChoices, preferredModel, previewEnabled, PREVIEW_SETTING_EVENT});
 
 app.registerExtension({
     name: "UnlimitedSVG.Workbench",

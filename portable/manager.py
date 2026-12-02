@@ -38,9 +38,12 @@ def read_json(path, default=None):
     if not path.is_file() and default is not None:
         return default
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"Could not read the JSON in {path}. Check the file and try again.") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object in {path}.")
+    return value
 
 
 def atomic_json(path, value):
@@ -54,7 +57,7 @@ def atomic_json(path, value):
 
 
 def version_tuple(value):
-    match = VERSION.fullmatch(value)
+    match = VERSION.fullmatch(value) if isinstance(value, str) else None
     if not match:
         raise ValueError(f"Invalid stable version: {value!r}")
     return tuple(map(int, match.groups()))
@@ -151,10 +154,30 @@ class Installation:
         self.runtime = self.root / "runtime" / "ComfyUI_windows_portable"
         self.python = self.runtime / "python_embeded" / "python.exe"
         self.comfy = self.runtime / "ComfyUI"
-        self.settings = read_json(self.data / "settings.json", {})
+        settings_path = self.data / "settings.json"
+        self.settings = read_json(settings_path, {})
+        for key in ("model_path", "comfy_model_root", "extra_model_paths_yaml", "model_source", "github_repository", "release_public_key"):
+            value = self.settings.get(key)
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"Expected text for {key} in {settings_path}.")
+        for key in ("check_updates", "auto_update"):
+            if key in self.settings and not isinstance(self.settings[key], bool):
+                raise ValueError(f"Expected true or false for {key} in {settings_path}.")
+        port = self.settings.get("port", 8188)
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError(f"Expected a port from 0 to 65535 in {settings_path}.")
         self.state_path = self.data / "active.json"
-        self.deploy = read_json(self.root / "portable" / "deployment.json", {})
-        self.state = read_json(self.state_path, {"active": self.deploy.get("version", "0.1.0")})
+        deploy_path = self.root / "portable" / "deployment.json"
+        self.deploy = read_json(deploy_path, {})
+        bundled_version = self.deploy.get("version", "0.1.0")
+        if not isinstance(bundled_version, str) or not VERSION.fullmatch(bundled_version):
+            raise ValueError(f"Expected a stable version in {deploy_path}.")
+        self.state = read_json(self.state_path, {"active": bundled_version})
+        for key in ("active", "pending", "trial", "previous", "failed"):
+            version = self.state.get(key)
+            if key == "active" or version is not None:
+                if not isinstance(version, str) or not VERSION.fullmatch(version):
+                    raise ValueError(f"Expected a stable version for {key} in {self.state_path}.")
         self.models = self.expand_path(self.settings.get("model_path") or "models/unlimited_svg")
         self.log = self.data / "logs"
         for name in ("user", "input", "output", "temp", "logs", "cache"):
@@ -180,6 +203,8 @@ class Installation:
         model_path = self.models.parent if self.models.is_file() else self.models
         lines = ["unlimited_svg_portable:", f"  unlimited_svg: {json.dumps(model_path.as_posix(), ensure_ascii=False)}",
                  f"  custom_nodes: {json.dumps((self.versions / version).as_posix(), ensure_ascii=False)}"]
+        if self.models.is_file():
+            lines.append(f"  unlimited_svg_file: {json.dumps(self.models.as_posix(), ensure_ascii=False)}")
         library = self.settings.get("comfy_model_root")
         if library:
             model_root = self.expand_path(library)
@@ -259,9 +284,12 @@ class Installation:
                     final.replace(final.with_name(f"{digest}.invalid-{uuid4().hex}"))
                 directory.replace(final)
 
-    def launch(self, version, show_browser, timeout=180):
+    def launch(self, version, show_browser, timeout=None):
         paths = self.yaml(version)
         runtime = self.assert_runtime(version)
+        network_runtime = runtime.drive.startswith("\\\\")
+        if timeout is None:
+            timeout = 600 if network_runtime else 180
         sample = self.versions / version / NODE_DIR / "workflows" / "example.png"
         sample_copy = self.data / "input" / "example.png"
         if sample.is_file() and not sample_copy.exists():
@@ -288,10 +316,13 @@ class Installation:
                 raise FileNotFoundError(f"The extra model-paths file is missing: {yaml_path}. Correct it in Settings.cmd.")
             args.extend(["--extra-model-paths-config", str(yaml_path)])
         log_path = self.log / f"launch-{time.strftime('%Y%m%d-%H%M%S')}-{address}.log"
-        env = os.environ.copy()
-        env["UNLIMITED_SVG_MODEL_DIR"] = str(self.models)
+        env = None
+        if version_tuple(version) < (0, 1, 5):
+            env = dict(os.environ, UNLIMITED_SVG_MODEL_DIR=str(self.models))
         with log_path.open("ab") as stream:
             process = subprocess.Popen(args, cwd=runtime / "ComfyUI", env=env, stdout=stream, stderr=subprocess.STDOUT)
+        if network_runtime:
+            print("Starting from a Windows network share. The first launch can take several minutes.", flush=True)
         print(f"Starting ComfyUI. Startup log: {log_path}", flush=True)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline and process.poll() is None:

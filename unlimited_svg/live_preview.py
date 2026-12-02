@@ -45,6 +45,7 @@ class LiveSVGStream:
         pad_box: Optional[PadBox] = None,
         min_interval: float = 0.2,
         server=None,
+        workflow_id: Optional[str] = None,
     ):
         self.server = server if server is not None else _prompt_server()
         self.sid = getattr(self.server, "client_id", None) if self.server is not None else None
@@ -52,6 +53,7 @@ class LiveSVGStream:
         self.tokenizer = tokenizer
         self.node_id = str(node_id) if node_id is not None else None
         self.display_node = getattr(self.server, "last_node_id", None) or self.node_id
+        self.workflow_id = workflow_id
         self.pad_box = pad_box
         self.min_interval = float(min_interval)
         self._decoded_ids = 0
@@ -65,6 +67,8 @@ class LiveSVGStream:
 
     def _send(self, payload: dict) -> None:
         payload.update(node=self.node_id, display_node=self.display_node, run=self.run, sequence=self.sequence)
+        if self.workflow_id:
+            payload["workflow_id"] = self.workflow_id
         self.sequence += 1
         try:
             self.server.send_sync(EVENT, payload, self.sid)

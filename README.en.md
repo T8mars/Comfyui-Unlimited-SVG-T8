@@ -12,6 +12,8 @@ Turn bitmap images into editable SVG. The native ComfyUI nodes load Baidu Unlimi
 
 For a manual install, run `git clone https://github.com/T8mars/Comfyui-Unlimited-SVG-T8.git` under `ComfyUI/custom_nodes/` and install this repository's `requirements.txt` with ComfyUI's Python environment.
 
+For shared weights, add your directory or Hugging Face `hub` cache as `unlimited_svg` in `extra_model_paths.yaml`. Use `unlimited_svg_file` for a single checkpoint. Restart ComfyUI after changing the YAML. After adding weights to an existing path, refresh models in the sidebar.
+
 ## Features
 
 - **Generate and edit** with presets, a live preview, stop and continue controls, source editing, and transparent PNG export.

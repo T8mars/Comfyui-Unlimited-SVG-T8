@@ -33,6 +33,12 @@ from .kv_cache import CAPACITY_TIERS, MAX_SPEC_ROWS, kv_bytes_per_token, pick_ca
 
 
 MODEL_FOLDER_KEY = "unlimited_svg"
+MODEL_FILE_KEY = "unlimited_svg_file"
+HUB_PACKAGES = {
+    "models--baidu--Unlimited-SVG": "hf/",
+    "models--t8star--Unlimited-SVG-Comfy": "hf/t8star/",
+}
+SHARD_NAME = re.compile(r"model-([0-9]+)-of-([0-9]+)\.safetensors\Z", re.I)
 
 
 @lru_cache(maxsize=256)
@@ -52,8 +58,36 @@ def register_model_folders() -> None:
     """Register `models/unlimited_svg/` in ComfyUI's folder_paths registry."""
     svg_dir = os.path.join(folder_paths.models_dir, MODEL_FOLDER_KEY)
     folder_paths.add_model_folder_path(MODEL_FOLDER_KEY, svg_dir)
-    paths, extensions = folder_paths.folder_names_and_paths[MODEL_FOLDER_KEY]
+    _, extensions = folder_paths.folder_names_and_paths[MODEL_FOLDER_KEY]
     extensions.update({".safetensors"})
+
+
+def _configured_model_files():
+    paths, _ = folder_paths.folder_names_and_paths.get(MODEL_FILE_KEY, ([], set()))
+    return [Path(value) for value in paths]
+
+
+def _configured_roots(root):
+    """Recognize snapshots inside an explicitly configured Hugging Face model directory."""
+    repositories = [(root if root.name == repo else root / repo, prefix)
+                    for repo, prefix in HUB_PACKAGES.items()]
+    snapshots = []
+    excluded = set()
+    for repository, prefix in repositories:
+        try:
+            paths = sorted((repository / "snapshots").iterdir())
+        except OSError:
+            continue
+        if repository == root:
+            excluded.update({"snapshots", "blobs", "refs"})
+        else:
+            excluded.add(repository.name)
+        snapshots.extend((path, f"{prefix}{path.name}/", ()) for path in paths if path.is_dir())
+    return [(root, "", excluded), *snapshots]
+
+
+def _standalone_shard(match):
+    return match is not None and all(value.lstrip("0") == "1" for value in match.groups())
 
 
 def _local_checkpoints() -> dict[str, Path]:
@@ -79,25 +113,18 @@ def _local_checkpoints() -> dict[str, Path]:
         seen.add(actual)
         found[label] = path
 
-    roots = [(Path(path), "") for path in folder_paths.get_folder_paths(MODEL_FOLDER_KEY)]
-    explicit = os.environ.get("UNLIMITED_SVG_MODEL_DIR")
-    if explicit:
-        path = Path(os.path.expandvars(explicit)).expanduser()
-        if path.is_file():
+    for path in _configured_model_files():
+        if path.name.lower().endswith((".safetensors", ".safetensors.index.json")):
             add(path.name, path)
-        else:
-            roots.insert(0, (path, ""))
-    hub_path = os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE")
-    cache = Path(hub_path).expanduser() if hub_path else Path(
-        os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")).expanduser() / "hub"
-    snapshots = cache / "models--baidu--Unlimited-SVG" / "snapshots"
-    if snapshots.is_dir():
-        roots.extend((path, f"hf/{path.name}/") for path in sorted(snapshots.iterdir()) if path.is_dir())
+    roots = [entry for path in folder_paths.get_folder_paths(MODEL_FOLDER_KEY)
+             for entry in _configured_roots(Path(path))]
 
-    for root, prefix in roots:
-        for directory, _, files in os.walk(root):
+    for root, prefix, excluded in roots:
+        for directory, children, files in os.walk(root):
             base = Path(directory)
-            single = any(name.casefold() == "model-00001-of-000001.safetensors" for name in files)
+            if base == root and excluded:
+                children[:] = [name for name in children if name not in excluded]
+            single = any(_standalone_shard(SHARD_NAME.fullmatch(name)) for name in files)
             indexed_shards = set()
             for name in sorted(files):
                 lower = name.casefold()
@@ -112,7 +139,8 @@ def _local_checkpoints() -> dict[str, Path]:
                 add(prefix + index.relative_to(root).as_posix(), index, members)
             for name in sorted(files):
                 lower = name.casefold()
-                sharded_name = lower.startswith("model-000") and lower != "model-00001-of-000001.safetensors"
+                shard = SHARD_NAME.fullmatch(name)
+                sharded_name = shard is not None and not _standalone_shard(shard)
                 if lower.endswith(".safetensors") and not sharded_name and lower not in indexed_shards:
                     path = base / name
                     add(prefix + path.relative_to(root).as_posix(), path)
@@ -126,10 +154,10 @@ def _local_checkpoints() -> dict[str, Path]:
 
 def list_unlimited_svg_models() -> list[str]:
     checkpoints = _local_checkpoints()
-    explicit = os.environ.get("UNLIMITED_SVG_MODEL_DIR")
-    selected = Path(os.path.expandvars(explicit)).expanduser() if explicit else None
+    configured = {path: idx for idx, path in enumerate(_configured_model_files())}
     return sorted(checkpoints, key=lambda label: (
-        checkpoints[label] != selected, not label.casefold().endswith("model-00001-of-000001.safetensors"), label,
+        configured.get(checkpoints[label], len(configured)),
+        not label.casefold().endswith("model-00001-of-000001.safetensors"), label,
     ))
 
 
@@ -137,7 +165,8 @@ def resolve_model_path(model_name: str) -> str:
     """Validate and resolve a combo-selected checkpoint name strictly via folder_paths."""
     path = _local_checkpoints().get(model_name.replace("\\", "/"))
     if path is None:
-        raise FileNotFoundError(f"Unlimited-SVG model {model_name!r} is unavailable. Configure unlimited_svg in extra_model_paths.yaml or set UNLIMITED_SVG_MODEL_DIR.")
+        raise FileNotFoundError(f"Unlimited-SVG model {model_name!r} is unavailable. Put it in models/unlimited_svg, "
+                                "or configure the unlimited_svg directory or unlimited_svg_file in extra_model_paths.yaml.")
     return str(path)
 
 

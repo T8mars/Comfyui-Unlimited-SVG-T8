@@ -12,22 +12,30 @@ const { api } = window.comfyAPI.api;
 const NODE_TYPE = "UnlimitedSVGGenerate";
 const EVENT = "unlimited_svg.stream";
 const SETTING_ID = "UnlimitedSVG.LivePreview";
+export const PREVIEW_SETTING_EVENT = "unlimited-svg-live-preview-changed";
 const PREVIEW_MIN_HEIGHT = 200;
 const SVG_NS = "http://www.w3.org/2000/svg";
-const TAG_RE = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<(\/?)([A-Za-z][\w:.-]*)(?:[^<>"']|"[^"]*"|'[^']*')*?>/g;
+const TAG_RE = /<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>|<(\/?)([\p{L}_][\p{L}\p{N}\p{M}_.:-]*)(?:[^<>"']|"[^"]*"|'[^']*')*?>/gu;
+const SVG_OPEN_RE = /<((?:[\p{L}_][\p{L}\p{N}\p{M}_.-]*:)?svg)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/u;
 
-// Per node (execution id): { text, padBox, tokens, broken, view }
+// Associate a run with the actual node instance, since other workflows can reuse its ID.
 const streams = new Map();
+const visibleViews = new Set();
 
-function previewEnabled() {
+export function previewEnabled() {
     const value = app.extensionManager?.setting?.get?.(SETTING_ID) ?? app.ui?.settings?.getSettingValue?.(SETTING_ID);
     return value !== false;
+}
+
+function previewText(en, zh) {
+    const locale = app.extensionManager?.setting?.get?.("Comfy.Locale") || document.documentElement.lang || navigator.language;
+    return String(locale).toLowerCase().startsWith("zh") ? zh : en;
 }
 
 // Cut the text to a parseable SVG: from `<svg` to the last complete tag, plus closing tags for
 // every element still open. Mirrors svg_utils._repair_svg_xml closely enough for a preview.
 export function closePartialSvg(text) {
-    const start = text.search(/<svg\b/i);
+    const start = text.search(SVG_OPEN_RE);
     if (start < 0) return null;
     const fragment = text.slice(start);
     const stack = [];
@@ -53,12 +61,13 @@ export function closePartialSvg(text) {
 }
 
 function withNamespaces(svgText) {
-    const open = svgText.match(/<svg\b(?:[^<>"']|"[^"]*"|'[^']*')*>/i);
+    const open = svgText.match(SVG_OPEN_RE);
     if (!open) return svgText;
     let tag = open[0];
-    if (!/\sxmlns\s*=/.test(tag)) tag = tag.replace(/^<svg\b/i, `<svg xmlns="${SVG_NS}"`);
+    const start = open[1].length + 1;
+    if (open[1] === "svg" && !/\sxmlns\s*=/.test(tag)) tag = tag.slice(0, start) + ` xmlns="${SVG_NS}"` + tag.slice(start);
     if (/\bxlink:/.test(svgText) && !/\sxmlns:xlink\s*=/.test(tag)) {
-        tag = tag.replace(/^<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+        tag = tag.slice(0, start) + ' xmlns:xlink="http://www.w3.org/1999/xlink"' + tag.slice(start);
     }
     return tag + svgText.slice(open.index + open[0].length);
 }
@@ -89,17 +98,16 @@ export function cropLetterbox(svgText, padBox) {
     return new XMLSerializer().serializeToString(doc);
 }
 
-function findNode(executionId) {
+function findNode(executionId, graph) {
     // Execution ids look like "12" or, inside subgraphs, "5:12".
     const parts = String(executionId).split(":");
-    let graph = app.rootGraph ?? app.graph;
     let node = null;
     for (const part of parts) {
         node = graph?.getNodeById?.(Number(part)) ?? graph?.getNodeById?.(part) ?? null;
         if (!node) return null;
         graph = node.subgraph ?? graph;
     }
-    return node;
+    return node?.comfyClass === NODE_TYPE ? node : null;
 }
 
 function ensureView(node) {
@@ -110,7 +118,7 @@ function ensureView(node) {
         "position:relative;width:100%;height:100%;display:none;border-radius:6px;overflow:hidden;"
         + "background:#fff;box-sizing:border-box;";
     const img = document.createElement("img");
-    img.alt = "Live SVG preview";
+    img.alt = previewText("Live SVG preview", "SVG 实时预览");
     img.draggable = false;
     img.style.cssText = "width:100%;height:100%;object-fit:contain;display:block;";
     const status = document.createElement("div");
@@ -119,7 +127,7 @@ function ensureView(node) {
         + "color:#fff;background:rgba(0,0,0,0.6);pointer-events:none;";
     container.append(img, status);
 
-    const view = { container, img, status, url: null, visible: false, pending: null, frame: 0 };
+    const view = { node, container, img, status, url: null, visible: false, pending: null, frame: 0 };
     view.widget = node.addDOMWidget("live_svg_preview", "live_svg_preview", container, {
         serialize: false,
         hideOnZoom: false,
@@ -128,8 +136,8 @@ function ensureView(node) {
     });
     const previousRemoved = node.onRemoved;
     node.onRemoved = function (...args) {
-        clearView(view);
-        for (const [id, state] of streams) if (state.view === view) streams.delete(id);
+        hideView(view);
+        streams.delete(view.run);
         delete node.__unlimitedSvgLive;
         return previousRemoved?.apply(this, args);
     };
@@ -140,9 +148,12 @@ function ensureView(node) {
 function show(node, view) {
     if (view.visible) return;
     view.visible = true;
+    visibleViews.add(view);
     view.container.style.display = "block";
     const size = node.computeSize();
-    node.setSize([Math.max(node.size[0], size[0]), Math.max(node.size[1], size[1])]);
+    view.originalHeight = node.size[1];
+    view.shownHeight = Math.max(node.size[1], size[1]);
+    node.setSize([Math.max(node.size[0], size[0]), view.shownHeight]);
     node.setDirtyCanvas?.(true, true);
     app.graph?.setDirtyCanvas?.(true, true);
 }
@@ -164,6 +175,17 @@ function clearView(view) {
     view.url = null;
 }
 
+function hideView(view) {
+    clearView(view);
+    if (!view.visible) return;
+    view.visible = false;
+    visibleViews.delete(view);
+    view.container.style.display = "none";
+    const node = view.node;
+    if (node.size[1] === view.shownHeight) node.setSize([node.size[0], view.originalHeight]);
+    node.setDirtyCanvas?.(true, true);
+}
+
 // Coalesce redraws to one per animation frame.
 function scheduleDraw(view, makeSvg) {
     view.pending = makeSvg;
@@ -179,25 +201,33 @@ function scheduleDraw(view, makeSvg) {
 
 function onStream(event) {
     const msg = event.detail;
-    if (!msg || !previewEnabled()) return;
-    const id = String(msg.display_node ?? msg.node);
-    const node = findNode(id) ?? findNode(msg.node);
-    if (!node) return;
-    const view = ensureView(node);
+    if (!msg?.run) return;
+    let state = streams.get(msg.run);
+    if (!state) {
+        if (msg.kind !== "start" && msg.kind !== "done") return;
+        const graph = app.rootGraph ?? app.graph;
+        if (!msg.workflow_id || graph?.id !== msg.workflow_id) return;
+        const node = findNode(msg.display_node ?? msg.node, graph) ?? findNode(msg.node, graph);
+        if (!node) return;
+        const view = ensureView(node);
+        if (msg.kind === "done" && view.run) return;
+        if (view.run) streams.delete(view.run);
+        view.run = msg.run;
+        state = { text: msg.prefix ?? "", padBox: msg.pad_box, tokens: 0, broken: false, view };
+        if (msg.kind === "start") streams.set(msg.run, state);
+    }
+    const {view} = state;
+    const node = view.node;
+    const enabled = previewEnabled();
 
     if (msg.kind === "start") {
         clearView(view);
-        streams.set(id, { text: msg.prefix ?? "", run: msg.run, padBox: msg.pad_box, tokens: 0, broken: false, view });
-        show(node, view);
-        view.status.textContent = "Waiting for the first tokens…";
+        if (enabled) {
+            show(node, view);
+            view.status.textContent = previewText("Waiting for the first tokens…", "正在等待生成…");
+        }
         return;
     }
-    let state = streams.get(id);
-    if (!state) {
-        state = { text: "", padBox: null, tokens: 0, broken: true, view };
-        streams.set(id, state);
-    }
-    if (state.run && state.run !== msg.run) return;
     if (msg.kind === "take") {
         state.text = msg.prefix;
         state.broken = false;
@@ -208,22 +238,27 @@ function onStream(event) {
         }
         state.text += msg.text;
         state.tokens = msg.tokens;
+        if (!enabled) return;
         show(node, view);
-        view.status.textContent = `${state.tokens.toLocaleString()} tokens · ${msg.tokens_per_second ?? 0} tok/s`;
+        const count = state.tokens.toLocaleString();
+        view.status.textContent = previewText(`${count} tokens`, `${count} 个令牌`) + ` · ${msg.tokens_per_second ?? 0} tok/s`;
         const { text, padBox } = state;
         scheduleDraw(view, () => {
             const closed = closePartialSvg(text);
             return closed ? cropLetterbox(closed, padBox) : null;
         });
     } else if (msg.kind === "done") {
-        streams.delete(id);
+        streams.delete(msg.run);
+        view.run = undefined;
+        if (!enabled) return;
         show(node, view);
         if (msg.svg) {
             scheduleDraw(view, () => withNamespaces(msg.svg));
-            view.status.textContent = `${msg.tokens.toLocaleString()} tokens · ${msg.stopped_reason}`;
+            const count = msg.tokens.toLocaleString();
+            view.status.textContent = previewText(`${count} tokens · SVG ready`, `${count} 个令牌 · SVG 已生成`);
         } else {
             clearView(view);
-            view.status.textContent = msg.stopped_reason === "cancelled" ? "Stopped" : "No SVG · " + (msg.stopped_reason || "finished");
+            view.status.textContent = msg.stopped_reason === "cancelled" ? previewText("Stopped", "已停止") : previewText("No SVG produced", "未生成 SVG");
         }
     }
 }
@@ -233,10 +268,14 @@ app.registerExtension({
     settings: [
         {
             id: SETTING_ID,
-            name: "Show the SVG live while Image to SVG generates",
+            name: "Show live SVG previews on nodes and in the workbench",
             category: ["Unlimited-SVG", "Live preview", "Enabled"],
             type: "boolean",
             defaultValue: true,
+            onChange(enabled) {
+                if (!enabled) for (const view of visibleViews) hideView(view);
+                document.dispatchEvent(new Event(PREVIEW_SETTING_EVENT));
+            },
         },
     ],
     setup() {

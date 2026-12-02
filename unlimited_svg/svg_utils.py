@@ -15,16 +15,19 @@ import torch
 import torch.nn.functional as F
 
 
-_SVG_START_RE = re.compile(r"<svg(?=[\s/>])")
-_TAG_TOKEN_RE = re.compile(r'''<!--.*?-->|<!\[CDATA\[.*?\]\]>|<(/?)([A-Za-z_][\w:.-]*)(?:[^<>'"/]|"[^"]*"|'[^']*'|/(?!>))*(/?)>''', re.DOTALL)
+_SVG_START_RE = re.compile(r"<(?:(?:[^\W\d]|_)[\w.-]*:)?svg(?=[\s/>])")
+_TAG_TOKEN_RE = re.compile(r'''<!--.*?-->|<!\[CDATA\[.*?\]\]>|<(/?)((?:[^\W\d]|_)[\w:.-]*)(?:[^<>'"/]|"[^"]*"|'[^']*'|/(?!>))*(/?)>''', re.DOTALL)
 _UNSAFE_XML = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)|<\?[^x]", re.I)
 _FRAGMENT = re.compile(r"#[\w:.-]+\Z")
 _URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.I)
 _SVG_NS = "http://www.w3.org/2000/svg"
 _BLOCKED_TAGS = {"script", "foreignobject", "iframe", "object", "embed", "style", "audio", "video", "animate", "animatemotion", "set", "animatetransform"}
 _FLOAT_RE = re.compile(r"(?<![a-zA-Z0-9_#-])(-?\d+\.\d{3,})")
+_PATH_COMMAND = {"m": 2, "l": 2, "h": 1, "v": 1, "c": 6, "s": 4, "q": 4, "t": 2, "a": 7, "z": 0}
+_PATH_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_PATH_SEPARATOR = re.compile(r"[ \t\r\n]*(?:,[ \t\r\n]*)?")
 _GRAY_HEX_SET = {"#7f7f7f", "#808080", "#7e7e7e", "rgb(127,127,127)", "rgb(127, 127, 127)", "rgb(128,128,128)"}
-_ABSOLUTE_LENGTH = re.compile(r"([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(px|pt|pc|mm|cm|in|q)?\Z", re.I)
+_ABSOLUTE_LENGTH = re.compile(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(px|pt|pc|mm|cm|in|q)?\Z", re.I)
 _PIXELS_PER_UNIT = {"px": 1, "pt": 96 / 72, "pc": 16, "mm": 96 / 25.4, "cm": 96 / 2.54, "in": 96, "q": 96 / 101.6}
 
 
@@ -111,6 +114,12 @@ def extract_and_repair_svg(raw_text: str, repair: bool = True) -> tuple[str, boo
     if len(raw_text) > 12 * 1024 * 1024 or _UNSAFE_XML.search(raw_text):
         raise ValueError("SVG exceeds the input limit or contains a disallowed XML declaration")
     start = _SVG_START_RE.search(raw_text)
+    document = raw_text.lstrip("\ufeff \t\r\n")
+    if document.startswith("<") and not _SVG_START_RE.match(document):
+        try:
+            return sanitize_svg(raw_text), False
+        except (ET.ParseError, ValueError):
+            pass
     if start is None:
         raise ValueError("The output contains no SVG root")
     stack = []
@@ -176,8 +185,8 @@ def _parse_viewbox(root: ET.Element) -> tuple[float, float, float, float]:
             nums = []
         if len(nums) == 4 and all(math.isfinite(x) for x in nums) and nums[2] > 0 and nums[3] > 0:
             return nums[0], nums[1], nums[2], nums[3]
-    w = _parse_length(root.attrib.get("width"), 2048.0) or 2048.0
-    h = _parse_length(root.attrib.get("height"), 2048.0) or 2048.0
+    w = _parse_length(root.attrib.get("width"), 300.0) or 300.0
+    h = _parse_length(root.attrib.get("height"), 150.0) or 150.0
     return 0.0, 0.0, w, h
 
 
@@ -217,18 +226,63 @@ def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
-def _background_rect_size(element):
+def _background_rect_bounds(element):
     tag = _local_tag(element.tag)
     if tag == "rect":
-        return _parse_length(element.get("width"), 0), _parse_length(element.get("height"), 0)
+        x, y = (_parse_length(element.get(key), math.nan) if key in element.attrib else 0 for key in ("x", "y"))
+        width, height = (_parse_length(element.get(key), 0) for key in ("width", "height"))
+        return x, y, x + width, y + height
     if tag == "path":
         number = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?"
         rect = re.fullmatch(rf"\s*M\s*({number})[\s,]+({number})\s*H\s*({number})\s*V\s*({number})\s*H\s*({number})\s*Z\s*", element.get("d", ""))
         if rect:
             x, y, right, bottom, left = map(float, rect.groups())
             if x == left and all(math.isfinite(value) for value in (x, y, right, bottom)):
-                return abs(right - x), abs(bottom - y)
-    return 0, 0
+                return min(x, right), min(y, bottom), max(x, right), max(y, bottom)
+    return None
+
+
+def _round_path(value, decimals, fmt):
+    parts = []
+    index = offset = 0
+    command = ""
+    changed = False
+    while offset < len(value):
+        offset = _PATH_SEPARATOR.match(value, offset).end()
+        if offset == len(value):
+            break
+        char = value[offset]
+        if char.lower() in _PATH_COMMAND:
+            if index:
+                return value
+            command = char.lower()
+            parts.append(char)
+            offset += 1
+            continue
+        if not _PATH_COMMAND.get(command):
+            return value
+        if command == "a" and index in {3, 4}:
+            if char not in "01":
+                return value
+            parts.append(char)
+            offset += 1
+        else:
+            match = _PATH_NUMBER.match(value, offset)
+            if match is None:
+                return value
+            token = match[0]
+            fraction = token.partition(".")[2]
+            if fraction.isdigit() and len(fraction) > decimals and math.isfinite(float(token)):
+                rounded = fmt.format(float(token))
+                if "." in rounded:
+                    rounded = rounded.rstrip("0").rstrip(".")
+                parts.append(rounded if rounded != "-0" else "0")
+                changed = True
+            else:
+                parts.append(token)
+            offset = match.end()
+        index = (index + 1) % _PATH_COMMAND[command]
+    return " ".join(parts) if changed and not index else value
 
 
 def unpad_and_clean_svg(
@@ -246,15 +300,20 @@ def unpad_and_clean_svg(
     vx, vy, vw, vh = _parse_viewbox(root)
 
     # 1) Strip full-canvas gray letterbox rects emitted because of the (127,127,127) DeepEncoder canvas.
-    if strip_gray_bg or remove_white_background:
+    if (strip_gray_bg or remove_white_background) and not {"clip-path", "mask"}.intersection(root.attrib):
         to_remove = []
         for child in root:
-            if _local_tag(child.tag) in {"rect", "path"}:
+            if _local_tag(child.tag) in {"rect", "path"} and not {
+                "class", "clip-path", "display", "fill-opacity", "filter", "id", "mask", "opacity", "rx", "ry", "stroke", "style", "transform", "visibility"
+            }.intersection(child.attrib):
                 fill = (child.attrib.get("fill") or "").strip().lower()
-                rw, rh = _background_rect_size(child)
                 allowed = strip_gray_bg and fill in _GRAY_HEX_SET or remove_white_background and fill in {"white", "#fff", "#ffffff", "rgb(255,255,255)"}
-                if allowed and rw >= 0.9 * vw and rh >= 0.9 * vh and "transform" not in child.attrib:
-                    to_remove.append(child)
+                bounds = _background_rect_bounds(child) if allowed else None
+                if bounds:
+                    left, top, right, bottom = bounds
+                    if (left <= vx + .01 * vw and right >= vx + .99 * vw and
+                            top <= vy + .01 * vh and bottom >= vy + .99 * vh):
+                        to_remove.append(child)
             if _local_tag(child.tag) not in {"metadata", "title", "desc", "defs"}:
                 break
         for node in to_remove:
@@ -263,19 +322,6 @@ def unpad_and_clean_svg(
     # 2) Optional element filtering (useful for CAD paths-only or text-only extraction).
     if element_filter != "all":
         _filter_elements_inplace(root, element_filter)
-
-    # Adjacent solid paths with identical geometry and presentation can be collapsed safely.
-    for parent in list(root.iter()):
-        previous = None
-        for element in list(parent):
-            attrs = element.attrib
-            solid_fill = re.fullmatch(r"#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3})?", attrs.get("fill", ""))
-            candidate = (_local_tag(element.tag) == "path" and solid_fill
-                         and set(attrs) <= {"d", "fill", "fill-rule"} and element.tail is None)
-            if candidate and previous == attrs:
-                parent.remove(element)
-            else:
-                previous = attrs if candidate else None
 
     # 3) Un-pad viewBox from square canvas back to the source image's exact aspect ratio.
     if pad_box is not None:
@@ -311,27 +357,48 @@ def unpad_and_clean_svg(
                 s = s.rstrip("0").rstrip(".")
             return s if s != "-0" else "0"
 
-        fields = {"viewBox", "d", "points", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx", "ry", "transform", "width", "height", "stroke-width"}
+        fields = {"viewBox", "points", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx", "ry", "transform", "width", "height", "stroke-width"}
         for elem in root.iter():
+            if _local_tag(elem.tag) == "path" and "d" in elem.attrib:
+                elem.attrib["d"] = _round_path(elem.attrib["d"], round_decimals, fmt)
             for key in fields.intersection(elem.attrib):
                 elem.attrib[key] = _FLOAT_RE.sub(_round_match, elem.attrib[key])
     return ET.tostring(root, encoding="unicode")
 
 
-def _filter_elements_inplace(parent: ET.Element, mode: str) -> None:
-    shape_tags = {"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"}
-    text_tags = {"text", "tspan"}
-    structural_tags = {"g", "defs", "linearGradient", "radialGradient", "stop", "clipPath", "mask", "pattern", "style"}
-    for child in list(parent):
-        tag = _local_tag(child.tag)
-        if tag in structural_tags:
-            _filter_elements_inplace(child, mode)
-            if tag == "g" and len(child) == 0:
-                parent.remove(child)
-        elif mode == "paths_only" and tag not in shape_tags:
+def _filter_elements_inplace(root: ET.Element, mode: str) -> None:
+    if mode not in {"paths_only", "text_only"}:
+        return
+    allowed = ({"path", "rect", "circle", "ellipse", "line", "polyline", "polygon"} if mode == "paths_only"
+               else {"text", "tspan", "textPath"})
+    definitions = {"defs", "symbol", "clipPath", "mask", "filter", "marker", "linearGradient", "radialGradient", "pattern", "style"}
+    containers = {"g", "svg", "a", "switch"}
+    targets = {element.get("id"): element for element in root.iter() if "id" in element.attrib}
+
+    def matches(element, visited):
+        tag = _local_tag(element.tag)
+        if tag == "use":
+            link = element.get("href") or element.get("{http://www.w3.org/1999/xlink}href", "")
+            target = targets.get(link[1:]) if link.startswith("#") else None
+            return target is not None and target not in visited and matches(target, visited | {target})
+        if tag in containers or tag == "symbol":
+            return any(matches(child, visited) for child in element)
+        return tag in allowed
+
+    def filter_children(parent):
+        for child in list(parent):
+            tag = _local_tag(child.tag)
+            if tag in definitions:
+                continue
+            if tag in containers:
+                filter_children(child)
+                if len(child):
+                    continue
+            elif matches(child, set()):
+                continue
             parent.remove(child)
-        elif mode == "text_only" and tag not in text_tags:
-            parent.remove(child)
+
+    filter_children(root)
 
 
 def count_svg_elements(svg_text: str) -> dict[str, int]:
@@ -359,6 +426,8 @@ def rasterize_svg(
     width: int = 1024,
     height: int = 0,
     background: str = "white",
+    *,
+    long_edge: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Rasterize SVG to ComfyUI IMAGE [1, H, W, 3] and alpha MASK [1, H, W].
 
@@ -366,8 +435,11 @@ def rasterize_svg(
     """
     root = ET.fromstring(sanitize_svg(svg_text))
     vw, vh = svg_viewport(root)
-    width = max(1, width or round(vw))
-    height = max(1, height or round(width * (vh / vw)))
+    if long_edge:
+        width, height = raster_size(root, long_edge)
+    else:
+        width = max(1, width or round(vw))
+        height = max(1, height or round(width * (vh / vw)))
     if max(width, height) > 16384 or width * height > 32 * 1024 * 1024:
         raise ValueError("SVG raster output exceeds 16,384 pixels per edge or 32 megapixels")
     viewbox = root.attrib.pop("viewbox", None)
@@ -507,8 +579,11 @@ def composite_region_svgs(
                 "transform": f"translate({tx:.2f},{ty:.2f}) scale({sx:.5f},{sy:.5f})",
             },
         )
-        for child in list(sub_root):
-            group.append(child)
+        presentation = {key: value for key, value in sub_root.attrib.items()
+                        if key not in {"x", "y", "width", "height", "viewBox", "viewbox", "preserveAspectRatio"}}
+        if presentation:
+            group = ET.SubElement(group, "g", presentation)
+        group.extend(sub_root)
 
     return ET.tostring(master, encoding="unicode")
 
