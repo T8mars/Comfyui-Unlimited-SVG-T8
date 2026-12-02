@@ -1,0 +1,16 @@
+/.github/
+/portable/
+/notebooks/
+/tests/
+/scripts/
+/.local/
+/dist/
+/models/
+/input/
+/output/
+/user/
+/ROADMAP.MD
+/roadmap.md
+*.safetensors
+*.pem
+__pycache__/

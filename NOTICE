@@ -1,0 +1,14 @@
+Native ComfyUI integration for Unlimited-SVG (MIT License).
+
+The native engine, original node schemas, quantization tooling and regression tests are based on
+NidAll/ComfyUI-Unlimited-SVG, commit 63166b83e2c6b322460ceee91ae93e37ce4e78b0,
+https://github.com/NidAll/ComfyUI-Unlimited-SVG (MIT, see LICENSE).
+
+Model architecture, DeepEncoder (SAM ViT-B + CLIP-L/14 + linear projector),
+and DeepSeek-V2 non-MLA MoE decoder definitions are adapted from Baidu's
+Unlimited-SVG (https://huggingface.co/baidu/Unlimited-SVG, MIT License),
+which builds upon DeepSeek-OCR / DeepSeek-V2 (Apache-2.0 / MIT),
+Segment Anything (Apache-2.0), and OpenAI CLIP (MIT).
+
+No endorsement by Baidu, DeepSeek, Meta, OpenAI, Hugging Face, or Comfy-Org
+is implied.

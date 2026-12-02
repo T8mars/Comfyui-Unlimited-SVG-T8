@@ -1,0 +1,24 @@
+[project]
+name = "unlimited-svg-t8"
+description = "Native high-speed ComfyUI nodes for Baidu Unlimited-SVG with comfy-kitchen W4A8/W6A8/INT8 quantization, Triton fused MoE/SAM/KV kernels, and lossless SVG speculative decoding."
+version = "0.1.4"
+license = { file = "LICENSE" }
+dependencies = [
+    "safetensors>=0.4.3",
+    "tokenizers>=0.20.0",
+    "Pillow>=10.0.0",
+    "numpy>=1.24.0",
+    "resvg-py>=0.2,<1",
+    "opencv-python-headless>=4.10,<5",
+]
+
+[project.urls]
+Repository = "https://github.com/T8mars/Comfyui-Unlimited-SVG-T8"
+Documentation = "https://github.com/T8mars/Comfyui-Unlimited-SVG-T8#readme"
+"Bug Tracker" = "https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/issues"
+Models = "https://huggingface.co/t8star/Unlimited-SVG-Comfy"
+
+[tool.comfy]
+PublisherId = "t8star"
+DisplayName = "Unlimited-SVG T8"
+requires-comfyui = ">=0.46.0"

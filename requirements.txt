@@ -1,0 +1,6 @@
+safetensors>=0.4.3
+tokenizers>=0.20.0
+Pillow>=10.0.0
+numpy>=1.24.0
+resvg-py>=0.2,<1
+opencv-python-headless>=4.10,<5

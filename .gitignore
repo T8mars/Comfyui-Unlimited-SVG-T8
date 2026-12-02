@@ -1,0 +1,13 @@
+/ROADMAP.MD
+/roadmap.md
+/.local/
+/dist/
+/models/
+/input/
+/output/
+/user/
+__pycache__/
+.pytest_cache/
+*.safetensors
+*.part
+*.pem
