@@ -22,11 +22,17 @@
 
 原生工作流可用 **Load Unlimited-SVG Model**、**Load Image** 和 **Image to SVG (Unlimited-SVG)** 连接 **Save SVG**。验证基线为 ComfyUI 0.46.0 和 Windows NVIDIA。可用显存和解码速度随模型、分辨率及硬件变化。
 
-## Windows 整合包
+## 独立 Windows 工作台
 
-打开 `Start.cmd` 启动，打开 `Settings.cmd` 选择共享模型目录。依赖已安装的整合包可以通过 `Start_Offline.cmd` 离线启动。GitHub 发布提供轻量安装包和原生节点 ZIP。
+**Unlimited-SVG Studio · By T8star** 直接打开本地图片、生成和编辑 SVG，并使用共享模型路径。
 
-[GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases) · [ComfyUI 整合包（夸克）](https://pan.quark.cn/s/264edb7e36bd)
+1. 安装 Windows x64 版 Python 3.12 或 3.13。 [Python 官方下载](https://www.python.org/downloads/windows/)
+2. 解压 `Unlimited-SVG-Studio-Windows-Lite-*.zip`，运行 `Install.cmd` 安装依赖，再双击 `Start.cmd`。[GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases/latest)
+3. 在 **设置** 中选择模型。SVG 自动保存至 `data/output/`。Studio 默认检查签名更新，可在设置中关闭或运行 `Update.cmd` 手动检查。[独立版安装和更新说明](standalone/README.md)
+
+## ComfyUI Windows 整合包
+
+在已有 ComfyUI 中，可以从节点管理器安装或下载原生节点 ZIP。 [GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases) · [ComfyUI 整合包（夸克）](https://pan.quark.cn/s/264edb7e36bd)
 
 ## T8star
 

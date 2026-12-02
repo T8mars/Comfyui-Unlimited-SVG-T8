@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "portable"))
 from download import digest_file
 
 NODE = "UnlimitedSVGNative"
-NODE_FILES = ("__init__.py", "unlimited_svg", "web", "workflows", "scripts/quantize_unlimited_svg.py", "pyproject.toml",
+NODE_FILES = ("__init__.py", "unlimited_svg", "standalone", "web", "workflows", "scripts/quantize_unlimited_svg.py", "pyproject.toml",
               "requirements.txt", "LICENSE", "NOTICE", "README.md", "README.en.md")
 
 

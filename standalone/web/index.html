@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="usvg-token" content="{{TOKEN}}">
+    <title>Unlimited-SVG Studio · By T8star</title>
+    <link rel="stylesheet" href="/assets/studio.css">
+    <script src="/assets/studio.js" type="module"></script>
+</head>
+<body>
+    <main>
+        <header>
+            <div><h1>Unlimited-SVG Studio</h1><p class="byline">By T8star</p></div>
+            <div class="actions"><button id="outputFolder" type="button">打开输出目录</button><button id="settings" type="button">设置</button></div>
+        </header>
+
+        <form id="generateForm">
+            <div class="control-row">
+                <label class="model">模型<select id="model" name="model" required></select></label>
+                <label>预设<select name="preset"><option value="logo">图标和线稿</option><option value="illustration">插画</option><option value="photo">照片</option></select></label>
+                <label>分辨率<select name="resolution"><option value="1024">1024 px</option><option value="1280">1280 px</option><option value="1536" selected>1536 px</option><option value="2048">2048 px</option></select></label>
+                <label>生成上限<input name="limit" type="number" value="8192" min="1" max="30000" required></label>
+            </div>
+            <p id="missing" hidden>当前目录没有兼容权重。请在设置中选择已有的模型目录或权重文件。<a href="https://huggingface.co/t8star/Unlimited-SVG-Comfy" target="_blank" rel="noopener noreferrer">下载模型</a></p>
+            <p id="modelWarning" role="status"></p>
+            <div class="panes">
+                <section class="pane">
+                    <h2>输入图片</h2>
+                    <label id="drop" class="stage">
+                        <input id="image" name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" required>
+                        <span id="openLabel">选择或拖入一张图片</span>
+                        <img id="inputPreview" alt="输入图片" hidden>
+                    </label>
+                </section>
+                <section class="pane">
+                    <h2>SVG 预览</h2>
+                    <div class="stage result-stage"><span id="empty">生成完成后在这里预览</span><img id="preview" alt="SVG 预览" hidden></div>
+                </section>
+            </div>
+            <div class="actions">
+                <button id="run" type="submit" class="primary">生成 SVG</button>
+                <button id="resume" type="button" hidden>继续生成</button>
+                <button id="stop" type="button" hidden>停止</button>
+                <span id="progress" role="status"></span>
+            </div>
+        </form>
+
+        <section class="result-actions" aria-label="输出">
+            <div class="actions">
+                <button id="save" type="button" disabled>保存 SVG</button>
+                <button id="png" type="button" disabled>导出透明 PNG</button>
+                <button id="raw" type="button" hidden>下载原始文本</button>
+            </div>
+            <p id="savedPath" class="path" role="status"></p>
+            <details><summary>编辑 SVG 源码</summary>
+                <textarea id="source" aria-label="SVG 源码" spellcheck="false"></textarea>
+                <button id="previewSource" type="button">预览更改</button>
+            </details>
+        </section>
+        <footer aria-label="T8star 链接">
+            <a href="https://space.bilibili.com/385085361" target="_blank" rel="noopener noreferrer">B站</a>
+            <a href="https://www.youtube.com/@T8star-Aix/" target="_blank" rel="noopener noreferrer">YouTube</a>
+            <a href="https://api.seedance.nz/sign-up?aff=5f4w" target="_blank" rel="noopener noreferrer">API</a>
+            <a href="https://www.openzhenzhen.com" target="_blank" rel="noopener noreferrer">免费画廊</a>
+            <a href="https://www.runninghub.ai/zh-cn/user-center/1907375370302308353/userPost?inviteCode=rh-v1121" target="_blank" rel="noopener noreferrer">在线 AI 应用</a>
+            <a href="https://pan.quark.cn/s/264edb7e36bd" target="_blank" rel="noopener noreferrer">ComfyUI 整合包</a>
+            <a href="https://huggingface.co/t8star" target="_blank" rel="noopener noreferrer">Hugging Face</a>
+        </footer>
+    </main>
+
+    <dialog id="preferences">
+        <form id="preferencesForm">
+            <h2>设置</h2>
+            <label>共享模型目录或权重文件<input id="modelPath" placeholder="例如 E:\AI\models\unlimited_svg"></label>
+            <label class="check"><input id="autoUpdate" type="checkbox">启动时从 GitHub 检查并安装签名更新</label>
+            <p class="path">输出目录 <span id="outputPath"></span></p>
+            <div class="actions"><button id="closeSettings" type="button">取消</button><button class="primary" type="submit">保存设置</button></div>
+            <p id="settingsMessage" role="status"></p>
+        </form>
+    </dialog>
+</body>
+</html>

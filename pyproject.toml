@@ -1,7 +1,7 @@
 [project]
 name = "unlimited-svg-t8"
 description = "Native high-speed ComfyUI nodes for Baidu Unlimited-SVG with comfy-kitchen W4A8/W6A8/INT8 quantization, Triton fused MoE/SAM/KV kernels, and lossless SVG speculative decoding."
-version = "0.1.7"
+version = "0.1.8"
 license = { file = "LICENSE" }
 dependencies = [
     "safetensors>=0.4.3",

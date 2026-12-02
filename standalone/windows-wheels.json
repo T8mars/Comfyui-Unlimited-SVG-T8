@@ -1,0 +1,30 @@
+{
+  "312": [
+    {
+      "name": "torch-2.14.1+cu130-cp312-cp312-win_amd64.whl",
+      "url": "https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp312-cp312-win_amd64.whl",
+      "size": 1990608063,
+      "sha256": "0a09031e93632d14ef49553acd6211ece3ae9cdc0969a369b8c24e3cc4d15be9"
+    },
+    {
+      "name": "torchvision-0.29.1+cu130-cp312-cp312-win_amd64.whl",
+      "url": "https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp312-cp312-win_amd64.whl",
+      "size": 6566385,
+      "sha256": "14d3195e5e657fef46d08de0d3470da03a983fa383d8aa279e36e47e95d991c6"
+    }
+  ],
+  "313": [
+    {
+      "name": "torch-2.14.1+cu130-cp313-cp313-win_amd64.whl",
+      "url": "https://download-r2.pytorch.org/whl/cu130/torch-2.14.1%2Bcu130-cp313-cp313-win_amd64.whl",
+      "size": 1990610146,
+      "sha256": "f064c797bb497daf2b2b5e32b6d794abef087e3f24e758e6c6f8010bd2698319"
+    },
+    {
+      "name": "torchvision-0.29.1+cu130-cp313-cp313-win_amd64.whl",
+      "url": "https://download-r2.pytorch.org/whl/cu130/torchvision-0.29.1%2Bcu130-cp313-cp313-win_amd64.whl",
+      "size": 6566281,
+      "sha256": "8c3f9aea88ab9d28be63d8bc09103d49dccfae26965d8a94c99522417b8c8db1"
+    }
+  ]
+}

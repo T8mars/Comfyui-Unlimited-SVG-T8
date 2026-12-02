@@ -22,11 +22,17 @@ For shared weights, add your directory or Hugging Face `hub` cache as `unlimited
 
 For a basic graph, use **Load Unlimited-SVG Model** and **Load Image** with **Image to SVG (Unlimited-SVG)** and **Save SVG**. The verified baseline is ComfyUI 0.46.0 on Windows with NVIDIA hardware. VRAM use and decoding speed vary with checkpoint, resolution, and hardware.
 
-## Windows bundle
+## Standalone Windows Studio
 
-Launch with `Start.cmd`. Use `Settings.cmd` to point to shared weights, or `Start_Offline.cmd` to run offline once the runtime and dependencies are installed. GitHub Releases provides a lightweight installer and the native node ZIP.
+**Unlimited-SVG Studio · By T8star** opens its own local interface for image-to-SVG generation and editing.
 
-[GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases) · [ComfyUI Windows bundle (Quark)](https://pan.quark.cn/s/264edb7e36bd)
+1. Install 64-bit Python 3.12 or 3.13 for Windows. [Official Python downloads](https://www.python.org/downloads/windows/)
+2. Extract `Unlimited-SVG-Studio-Windows-Lite-*.zip`, run `Install.cmd` to install dependencies, then double-click `Start.cmd`. [GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases/latest)
+3. Choose shared weights in **Settings**. SVGs are saved in `data/output/`. Studio checks for signed updates by default. Use `Update.cmd` to check manually. [Standalone installation and updates](standalone/README.md)
+
+## ComfyUI Windows bundle
+
+For an existing ComfyUI installation, install via ComfyUI Manager or download the native node ZIP. [GitHub Releases](https://github.com/T8mars/Comfyui-Unlimited-SVG-T8/releases) · [ComfyUI Windows bundle (Quark)](https://pan.quark.cn/s/264edb7e36bd)
 
 ## T8star
 
