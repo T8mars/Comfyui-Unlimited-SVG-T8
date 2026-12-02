@@ -13,6 +13,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from uuid import uuid4
@@ -72,6 +73,30 @@ def fetch(url, limit=2 * 1024 * 1024, headers=None):
     if len(data) > limit:
         raise ValueError("Response exceeded the configured asset limit")
     return data
+
+
+def latest_release(repo):
+    api = f"https://api.github.com/repos/{repo}/releases/latest"
+    try:
+        return json.loads(fetch(api, headers={"Accept": "application/vnd.github+json"}))
+    except HTTPError as error:
+        if error.code not in {403, 429}:
+            raise
+        error.close()
+
+    releases = f"https://github.com/{repo}/releases"
+    request = Request(f"{releases}/latest", headers={"User-Agent": "Unlimited-SVG-Portable/1"}, method="HEAD")
+    with urlopen(request, timeout=12) as response:
+        final = urlparse(response.geturl())
+    prefix = f"/{repo}/releases/tag/"
+    if final.scheme != "https" or final.netloc != "github.com" or not final.path.casefold().startswith(prefix.casefold()):
+        raise ValueError("GitHub did not redirect to a release in the configured repository")
+    tag = final.path[len(prefix):]
+    version_tuple(tag)
+    return {"tag_name": tag, "assets": [
+        {"name": name, "browser_download_url": f"{releases}/download/{tag}/{name}"}
+        for name in ("release-manifest.json", "release-manifest.sig", "unlimited-svg-node.zip")
+    ]}
 
 
 def safe_unpack(archive, directory):
@@ -352,8 +377,7 @@ class Installation:
             return "Configure the release repository and public key to enable GitHub updates."
         if not REPO.fullmatch(repo) or repo.count("/") != 1:
             raise ValueError("Specify the GitHub repository as owner/name")
-        api = "https://api.github.com/repos/" + repo + "/releases/latest"
-        release = json.loads(fetch(api, headers={"Accept": "application/vnd.github+json"}))
+        release = latest_release(repo)
         if release.get("draft") or release.get("prerelease"):
             return "No stable release is available."
         tag = release["tag_name"]

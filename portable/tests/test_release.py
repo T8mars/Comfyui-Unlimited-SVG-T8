@@ -8,14 +8,31 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from manager import Installation, LEGACY_RUNTIME_SHA256, atomic_json, read_json, safe_unpack, verify_manifest, version_tuple
+from manager import Installation, LEGACY_RUNTIME_SHA256, atomic_json, latest_release, read_json, safe_unpack, verify_manifest, version_tuple
 from download import download
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_public_release_page_when_api_rate_limited(self):
+        api = "https://api.github.com/repos/owner/project/releases/latest"
+        response = Mock()
+        response.geturl.return_value = "https://github.com/Owner/project/releases/tag/v0.2.1"
+        with patch("manager.fetch", side_effect=HTTPError(api, 403, "rate limit exceeded", {}, None)), \
+             patch("manager.urlopen") as open_release_page:
+            open_release_page.return_value.__enter__.return_value = response
+            release = latest_release("owner/project")
+            self.assertEqual(open_release_page.call_args.args[0].full_url, "https://github.com/owner/project/releases/latest")
+            self.assertEqual(release["tag_name"], "v0.2.1")
+            self.assertEqual(release["assets"][0]["browser_download_url"],
+                             "https://github.com/owner/project/releases/download/v0.2.1/release-manifest.json")
+            response.geturl.return_value = "https://github.com/different/project/releases/tag/v0.2.1"
+            with self.assertRaisesRegex(ValueError, "configured repository"):
+                latest_release("owner/project")
+
     def test_malformed_configuration_reports_file_and_preserves_content(self):
         for name, value in (("settings", []), ("settings", {"port": "8188"}), ("active", {}),
                             ("active", {"active": "0.1.5", "pending": "bad-release"})):
